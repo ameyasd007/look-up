@@ -21,6 +21,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import com.lookup.app.core.math.CameraProjection
 import com.lookup.app.core.model.DeviceOrientation
+import com.lookup.app.core.model.LabelLod
 import com.lookup.app.core.model.ProjectedSkyTarget
 import com.lookup.app.core.model.SkyCategory
 import com.lookup.app.core.model.SkyObject
@@ -219,57 +220,77 @@ fun SkyHudVectorOverlay(
             }
         }
 
-        // 2. Leader lines & category reticles for all on-screen sky objects
+        // 2. Leader lines & category reticles for all on-screen sky objects (LOD-aware)
         for (target in targets) {
             if (!target.isOnScreen) continue
             val color = SkyPalette.colorFor(target.skyObject.category, isLowLight, nightVision)
             val isLocked = target.skyObject.id == lockedTargetId
             val isTracked = target.skyObject.id == trackedTargetId
-
             val anchor = Offset(target.screenX, target.screenY)
-            val labelPos = Offset(target.declutteredX, target.declutteredY)
 
-            // Draw crisp leader line if decluttered card was nudged away from true sky pixel
-            val dx = labelPos.x - anchor.x
-            val dy = labelPos.y - anchor.y
-            if (dx * dx + dy * dy > 196f) {
-                drawLine(
-                    color = color.copy(alpha = 0.55f),
-                    start = anchor,
-                    end = labelPos,
-                    strokeWidth = 1.8f,
+            // Clustered targets render as subtle micro-dots under the "+N" cluster pill
+            if (target.labelLod == LabelLod.CLUSTERED && !isLocked && !isTracked) {
+                drawCircle(
+                    color = color.copy(alpha = 0.22f),
+                    radius = 7f,
+                    center = anchor,
                 )
+                drawCircle(
+                    color = color.copy(alpha = 0.65f),
+                    radius = 3.2f,
+                    center = anchor,
+                )
+                continue
             }
+
+            // Draw crisp leader line ONLY for full-card labels when nudged away from true sky pixel
+            if (target.labelLod == LabelLod.FULL_CARD) {
+                val labelPos = Offset(target.declutteredX, target.declutteredY)
+                val dx = labelPos.x - anchor.x
+                val dy = labelPos.y - anchor.y
+                if (dx * dx + dy * dy > 196f) {
+                    drawLine(
+                        color = color.copy(alpha = if (isLocked || isTracked) 0.78f else 0.48f),
+                        start = anchor,
+                        end = labelPos,
+                        strokeWidth = if (isLocked || isTracked) 2.2f else 1.6f,
+                    )
+                }
+            }
+
+            val isDotOnly = target.labelLod == LabelLod.DOT_ONLY && !isLocked && !isTracked
 
             // Target reticle icon at exact sky coordinate
             val radius = when {
                 isLocked || isTracked -> 15f
+                isDotOnly -> 6.5f
                 target.skyObject.category == SkyCategory.CELESTIAL -> 12f
                 else -> 9.5f
             }
 
             // Soft outer halo
             drawCircle(
-                color = color.copy(alpha = if (isLocked || isTracked) 0.28f else 0.16f),
+                color = color.copy(alpha = if (isLocked || isTracked) 0.28f else if (isDotOnly) 0.14f else 0.16f),
                 radius = radius * 1.7f,
                 center = anchor,
             )
 
+            val reticleColor = if (isDotOnly) color.copy(alpha = 0.8f) else color
             when (target.skyObject.category) {
-                SkyCategory.AIRCRAFT -> drawDiamondReticle(anchor, radius, color, isLocked || isTracked)
+                SkyCategory.AIRCRAFT -> drawDiamondReticle(anchor, radius, reticleColor, isLocked || isTracked)
                 SkyCategory.SATELLITE -> {
-                    drawCircle(color = color, radius = radius, center = anchor, style = Stroke(width = 2.4f))
-                    drawCircle(color = color, radius = 3.5f, center = anchor)
+                    drawCircle(color = reticleColor, radius = radius, center = anchor, style = Stroke(width = 2.4f))
+                    drawCircle(color = reticleColor, radius = 3.5f, center = anchor)
                 }
                 SkyCategory.ROCKET_LAUNCH -> {
-                    drawCircle(color = color, radius = radius, center = anchor, style = Stroke(width = 2.8f))
+                    drawCircle(color = reticleColor, radius = radius, center = anchor, style = Stroke(width = 2.8f))
                     drawCircle(color = Color.White, radius = 4.2f, center = anchor)
                 }
-                SkyCategory.DRONE -> drawSquareBracketReticle(anchor, radius, color)
+                SkyCategory.DRONE -> drawSquareBracketReticle(anchor, radius, reticleColor)
                 SkyCategory.CELESTIAL -> {
-                    drawCircle(color = color, radius = radius * 0.72f, center = anchor)
+                    drawCircle(color = reticleColor, radius = radius * 0.72f, center = anchor)
                     drawCircle(
-                        color = color.copy(alpha = 0.65f),
+                        color = reticleColor.copy(alpha = 0.65f),
                         radius = radius * 1.25f,
                         center = anchor,
                         style = Stroke(width = 1.6f),

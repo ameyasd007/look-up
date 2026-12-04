@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.lookup.app.core.model.ArRangePreset
 import com.lookup.app.core.model.CalibrationOffset
 import com.lookup.app.core.model.SkyCategory
 import com.lookup.app.core.model.UnitSystem
@@ -24,6 +25,8 @@ private val Context.lookUpDataStore: DataStore<Preferences> by preferencesDataSt
 data class UserSettings(
     val unitSystem: UnitSystem = UnitSystem.AVIATION,
     val enabledCategories: Set<SkyCategory> = SkyCategory.entries.toSet(),
+    val arRangePreset: ArRangePreset = ArRangePreset.LOCAL,
+    val hideGroundAircraft: Boolean = true,
     val simulatorEnabled: Boolean = false,
     val droneScanEnabled: Boolean = false,
     val showTrails: Boolean = true,
@@ -42,6 +45,8 @@ class PreferencesStore @Inject constructor(
     private object Keys {
         val UNIT_SYSTEM = stringPreferencesKey("unit_system")
         val ENABLED_CATEGORIES = stringSetPreferencesKey("enabled_categories")
+        val AR_RANGE_PRESET = stringPreferencesKey("ar_range_preset")
+        val HIDE_GROUND_AIRCRAFT = booleanPreferencesKey("hide_ground_aircraft")
         val SIMULATOR_ENABLED = booleanPreferencesKey("simulator_enabled")
         val DRONE_SCAN_ENABLED = booleanPreferencesKey("drone_scan_enabled")
         val SHOW_TRAILS = booleanPreferencesKey("show_trails")
@@ -59,6 +64,8 @@ class PreferencesStore @Inject constructor(
     val settingsFlow: Flow<UserSettings> = context.lookUpDataStore.data.map { prefs ->
         val unitName = prefs[Keys.UNIT_SYSTEM]
         val unitSystem = UnitSystem.entries.firstOrNull { it.name == unitName } ?: UnitSystem.AVIATION
+        val rangeName = prefs[Keys.AR_RANGE_PRESET]
+        val arRangePreset = ArRangePreset.entries.firstOrNull { it.name == rangeName } ?: ArRangePreset.LOCAL
         val catNames = prefs[Keys.ENABLED_CATEGORIES]
         val categories = if (catNames == null) {
             SkyCategory.entries.toSet()
@@ -68,6 +75,8 @@ class PreferencesStore @Inject constructor(
         UserSettings(
             unitSystem = unitSystem,
             enabledCategories = categories,
+            arRangePreset = arRangePreset,
+            hideGroundAircraft = prefs[Keys.HIDE_GROUND_AIRCRAFT] ?: true,
             simulatorEnabled = prefs[Keys.SIMULATOR_ENABLED] ?: false,
             droneScanEnabled = prefs[Keys.DRONE_SCAN_ENABLED] ?: false,
             showTrails = prefs[Keys.SHOW_TRAILS] ?: true,
@@ -87,6 +96,14 @@ class PreferencesStore @Inject constructor(
 
     suspend fun setUnitSystem(unitSystem: UnitSystem) {
         context.lookUpDataStore.edit { it[Keys.UNIT_SYSTEM] = unitSystem.name }
+    }
+
+    suspend fun setArRangePreset(preset: ArRangePreset) {
+        context.lookUpDataStore.edit { it[Keys.AR_RANGE_PRESET] = preset.name }
+    }
+
+    suspend fun setHideGroundAircraft(hide: Boolean) {
+        context.lookUpDataStore.edit { it[Keys.HIDE_GROUND_AIRCRAFT] = hide }
     }
 
     suspend fun toggleCategory(category: SkyCategory) {

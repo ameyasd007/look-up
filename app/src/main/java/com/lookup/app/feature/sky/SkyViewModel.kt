@@ -9,12 +9,14 @@ import com.lookup.app.core.math.CameraProjection
 import com.lookup.app.core.math.GeoMath
 import com.lookup.app.core.math.SatellitePass
 import com.lookup.app.core.math.UnitFormatter
+import com.lookup.app.core.model.ArRangePreset
 import com.lookup.app.core.model.CalibrationOffset
 import com.lookup.app.core.model.DeviceOrientation
 import com.lookup.app.core.model.GeoPoint
 import com.lookup.app.core.model.HorizontalCoordinate
 import com.lookup.app.core.model.ProjectedSkyTarget
 import com.lookup.app.core.model.SkyCategory
+import com.lookup.app.core.model.SkyCluster
 import com.lookup.app.core.model.SkyObject
 import com.lookup.app.core.model.SkyViewMode
 import com.lookup.app.core.model.UnitSystem
@@ -57,6 +59,8 @@ data class SkyUiState(
     val isLiveGps: Boolean = false,
     val orientation: DeviceOrientation = DeviceOrientation(azimuthDeg = 35.0, pitchDeg = 28.0),
     val projectedTargets: List<ProjectedSkyTarget> = emptyList(),
+    val hudClusters: List<SkyCluster> = emptyList(),
+    val selectedClusterTargetIds: List<String> = emptyList(),
     val lockedTarget: ProjectedSkyTarget? = null,
     val headsUpAlert: HeadsUpAlert? = null,
     val skyWeather: SkyWeatherConditions? = null,
@@ -86,6 +90,16 @@ data class SkyUiState(
 ) {
     val selectedTarget: ProjectedSkyTarget?
         get() = selectedTargetId?.let { id -> projectedTargets.firstOrNull { it.skyObject.id == id } }
+
+    val selectedClusterTargets: List<ProjectedSkyTarget>
+        get() = if (selectedClusterTargetIds.isEmpty()) {
+            emptyList()
+        } else {
+            val idSet = selectedClusterTargetIds.toSet()
+            projectedTargets
+                .filter { it.skyObject.id in idSet }
+                .sortedBy { it.horizontal.slantRangeMeters }
+        }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -114,6 +128,9 @@ class SkyViewModel @Inject constructor(
 
     @Volatile
     private var viewportHeightPx: Float = 2200f
+
+    @Volatile
+    private var screenDensity: Float = 3f
 
     @Volatile
     private var arHorizontalFovDeg: Double = 56.0
@@ -282,19 +299,36 @@ class SkyViewModel @Inject constructor(
         val vFov = if (current.viewMode == SkyViewMode.AR_CAMERA) arVerticalFovDeg else 96.0
 
         val rawProjected = ArrayList<ProjectedSkyTarget>(allObjects.size)
+        val isSpatialView = current.viewMode != SkyViewMode.RADAR_MAP
+        val maxAircraftRangeMeters = if (isSpatialView) settings.arRangePreset.maxRangeMeters else null
 
         for (obj in allObjects) {
+            val isTracked = obj.id == current.trackedTargetId
+
+            // Filter parked / taxiing airport ground traffic when enabled
+            if (obj is SkyObject.Aircraft && settings.hideGroundAircraft && !isTracked) {
+                val isGroundLike = obj.onGround ||
+                    (obj.position.altitudeMeters < 45.0 && obj.groundSpeedMps < 20.0)
+                if (isGroundLike) continue
+            }
+
             val horiz = computeHorizontal(current.observer, obj) ?: continue
+
+            // Apply AR / Dome distance cap to aircraft (Radar mode keeps full 75 nm sweep)
+            if (obj is SkyObject.Aircraft && maxAircraftRangeMeters != null && !isTracked) {
+                if (horiz.slantRangeMeters > maxAircraftRangeMeters) continue
+            }
 
             val minEl = when (obj) {
                 is SkyObject.RocketLaunch -> -15.0
                 is SkyObject.Satellite -> -5.0
+                is SkyObject.Aircraft -> if (isSpatialView && settings.hideGroundAircraft) 0.0 else -2.0
                 else -> -2.0
             }
-            if (horiz.elevationDeg < minEl && obj.id != current.trackedTargetId) continue
+            if (horiz.elevationDeg < minEl && !isTracked) continue
 
             counts[obj.category] = (counts[obj.category] ?: 0) + 1
-            if (obj.category !in settings.enabledCategories && obj.id != current.trackedTargetId) continue
+            if (obj.category !in settings.enabledCategories && !isTracked) continue
 
             val proj = CameraProjection.projectToScreen(
                 targetAzimuthDeg = horiz.azimuthDeg,
@@ -345,7 +379,16 @@ class SkyViewModel @Inject constructor(
             rawProjected
         }
 
-        val decluttered = CameraProjection.declutterLabels(withTrails)
+        val layout = CameraProjection.layoutHudLabels(
+            targets = withTrails,
+            lockedTargetId = autoLocked?.skyObject?.id,
+            trackedTargetId = current.trackedTargetId,
+            density = screenDensity,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx,
+            maxFullCards = 6,
+        )
+        val decluttered = layout.targets
         val finalLocked = autoLocked?.let { locked ->
             decluttered.firstOrNull { it.skyObject.id == locked.skyObject.id }
         }
@@ -363,6 +406,7 @@ class SkyViewModel @Inject constructor(
             it.copy(
                 orientation = activeOrientation,
                 projectedTargets = decluttered,
+                hudClusters = layout.clusters,
                 lockedTarget = finalLocked,
                 headsUpAlert = headsUp,
                 countsByCategory = counts,
@@ -426,11 +470,24 @@ class SkyViewModel @Inject constructor(
         _uiState.update { it.copy(viewMode = mode) }
     }
 
-    fun updateViewport(widthPx: Float, heightPx: Float) {
+    fun updateViewport(widthPx: Float, heightPx: Float, density: Float = screenDensity) {
         if (widthPx > 0f && heightPx > 0f) {
             viewportWidthPx = widthPx
             viewportHeightPx = heightPx
         }
+        if (density > 0f) {
+            screenDensity = density
+        }
+    }
+
+    fun selectCluster(cluster: SkyCluster) {
+        _uiState.update {
+            it.copy(selectedClusterTargetIds = cluster.targets.map { t -> t.skyObject.id })
+        }
+    }
+
+    fun dismissClusterSheet() {
+        _uiState.update { it.copy(selectedClusterTargetIds = emptyList()) }
     }
 
     fun updateCameraFov(hFovDeg: Double, vFovDeg: Double) {
@@ -651,6 +708,20 @@ class SkyViewModel @Inject constructor(
 
     fun setUnitSystem(unitSystem: UnitSystem) {
         viewModelScope.launch { preferencesStore.setUnitSystem(unitSystem) }
+    }
+
+    fun setArRangePreset(preset: ArRangePreset) {
+        viewModelScope.launch { preferencesStore.setArRangePreset(preset) }
+    }
+
+    fun cycleArRangePreset() {
+        val next = _uiState.value.settings.arRangePreset.next()
+        viewModelScope.launch { preferencesStore.setArRangePreset(next) }
+        showBanner("AR Range: ${next.label}")
+    }
+
+    fun setHideGroundAircraft(hide: Boolean) {
+        viewModelScope.launch { preferencesStore.setHideGroundAircraft(hide) }
     }
 
     fun setSimulatorEnabled(enabled: Boolean) {

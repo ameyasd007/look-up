@@ -29,6 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,9 +57,11 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -76,6 +81,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,8 +93,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lookup.app.core.math.GeoMath
 import com.lookup.app.core.math.UnitFormatter
+import com.lookup.app.core.model.LabelLod
 import com.lookup.app.core.model.ProjectedSkyTarget
 import com.lookup.app.core.model.SkyCategory
+import com.lookup.app.core.model.SkyCluster
 import com.lookup.app.core.model.SkyObject
 import com.lookup.app.core.model.SkyViewMode
 import com.lookup.app.core.model.UnitSystem
@@ -108,6 +116,7 @@ fun SkyScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val density = LocalDensity.current.density
     val haptic = LocalHapticFeedback.current
 
     var viewportWidthPx by remember { mutableFloatStateOf(1080f) }
@@ -186,7 +195,7 @@ fun SkyScreen(
             .onSizeChanged { size ->
                 viewportWidthPx = size.width.toFloat()
                 viewportHeightPx = size.height.toFloat()
-                viewModel.updateViewport(viewportWidthPx, viewportHeightPx)
+                viewModel.updateViewport(viewportWidthPx, viewportHeightPx, density)
             }
             .pointerInput(isManualPanMode) {
                 if (isManualPanMode) {
@@ -256,12 +265,14 @@ fun SkyScreen(
 
             FloatingSkyTagsLayer(
                 targets = state.projectedTargets,
+                clusters = state.hudClusters,
                 lockedTargetId = state.lockedTarget?.skyObject?.id,
                 trackedTargetId = state.trackedTargetId,
                 unitSystem = state.settings.unitSystem,
                 isLowLight = state.isLowLightSky,
                 nightVision = nightVision,
                 onSelectTarget = viewModel::selectTarget,
+                onSelectCluster = viewModel::selectCluster,
             )
 
             if (state.settings.showEdgeArrows) {
@@ -384,13 +395,34 @@ fun SkyScreen(
                 }
             }
 
-            // Category Filter Chips with live counts
+            // Category Filter Chips with live counts + 1-tap AR Range declutter chip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (state.viewMode != SkyViewMode.RADAR_MAP) {
+                    val rangePreset = state.settings.arRangePreset
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(primaryAccent.copy(alpha = 0.16f))
+                            .border(1.dp, primaryAccent.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .clickable { viewModel.cycleArRangePreset() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "RANGE ${rangePreset.shortLabel}",
+                            style = TelemetryMonoStyle.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryAccent,
+                            ),
+                        )
+                    }
+                }
                 for (cat in SkyCategory.entries) {
                     val enabled = cat in state.settings.enabledCategories
                     val count = state.countsByCategory[cat] ?: 0
@@ -728,6 +760,8 @@ fun SkyScreen(
             SettingsSheet(
                 settings = state.settings,
                 onUnitSelected = viewModel::setUnitSystem,
+                onArRangeSelected = viewModel::setArRangePreset,
+                onHideGroundAircraftToggled = viewModel::setHideGroundAircraft,
                 onSimulatorToggled = viewModel::setSimulatorEnabled,
                 onDroneScanToggled = { enable ->
                     if (enable && !viewModel.hasBluetoothScanPermission()) {
@@ -779,6 +813,21 @@ fun SkyScreen(
                 onSelectAndInspect = viewModel::selectTarget,
                 onTrackAndLocate = viewModel::trackAndLocate,
                 onDismiss = { viewModel.openSearchSheet(false) },
+            )
+        }
+
+        val clusterTargets = state.selectedClusterTargets
+        if (clusterTargets.isNotEmpty()) {
+            ClusterPickerSheet(
+                targets = clusterTargets,
+                unitSystem = state.settings.unitSystem,
+                isLowLight = state.isLowLightSky,
+                nightVision = nightVision,
+                onSelectTarget = { target ->
+                    viewModel.dismissClusterSheet()
+                    viewModel.selectTarget(target)
+                },
+                onDismiss = viewModel::dismissClusterSheet,
             )
         }
     }
@@ -864,16 +913,89 @@ private fun SkyRewindScrubberCard(
 @Composable
 private fun FloatingSkyTagsLayer(
     targets: List<ProjectedSkyTarget>,
+    clusters: List<SkyCluster>,
     lockedTargetId: String?,
     trackedTargetId: String?,
     unitSystem: UnitSystem,
     isLowLight: Boolean,
     nightVision: Boolean,
     onSelectTarget: (ProjectedSkyTarget) -> Unit,
+    onSelectCluster: (SkyCluster) -> Unit,
 ) {
+    val density = LocalDensity.current.density
+    val halfCardW = 68f * density
+    val halfCardH = 22f * density
+    val halfDotHit = 18f * density
+    val halfClusterW = 46f * density
+    val halfClusterH = 14f * density
+
+    val cardBg = when {
+        nightVision -> SkyPalette.NightVisionSurface
+        isLowLight -> SkyPalette.NightGlassSurface
+        else -> SkyPalette.GlassSurface
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
+        // 1. Invisible touch hit-targets for DOT_ONLY sky objects so every dot stays tappable
         for (target in targets) {
-            if (!target.isOnScreen) continue
+            if (!target.isOnScreen || target.labelLod != LabelLod.DOT_ONLY) continue
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (target.screenX - halfDotHit).roundToInt(),
+                            (target.screenY - halfDotHit).roundToInt(),
+                        )
+                    }
+                    .size(36.dp)
+                    .clickable { onSelectTarget(target) },
+            )
+        }
+
+        // 2. Horizon / airport cluster badges ("+8 flights")
+        for (cluster in clusters) {
+            val primaryCat = cluster.targets.firstOrNull()?.skyObject?.category ?: SkyCategory.AIRCRAFT
+            val allAircraft = cluster.targets.all { it.skyObject.category == SkyCategory.AIRCRAFT }
+            val accent = SkyPalette.colorFor(primaryCat, isLowLight, nightVision)
+            val label = if (allAircraft) "+${cluster.targets.size} flights" else "+${cluster.targets.size} nearby"
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (cluster.centerX - halfClusterW).roundToInt(),
+                            (cluster.centerY - halfClusterH).roundToInt(),
+                        )
+                    }
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cardBg)
+                    .border(1.2.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+                    .clickable { onSelectCluster(cluster) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(accent),
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = label,
+                    style = TelemetryMonoStyle.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // 3. Full 2-line glass cards for top-priority / non-overlapping targets
+        for (target in targets) {
+            if (!target.isOnScreen || target.labelLod != LabelLod.FULL_CARD) continue
             val obj = target.skyObject
             val accent = SkyPalette.colorFor(obj.category, isLowLight, nightVision)
             val isFocused = obj.id == lockedTargetId || obj.id == trackedTargetId
@@ -883,18 +1005,13 @@ private fun FloatingSkyTagsLayer(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            (target.declutteredX + 16f).roundToInt(),
-                            (target.declutteredY - 26f).roundToInt(),
+                            (target.declutteredX - halfCardW).roundToInt(),
+                            (target.declutteredY - halfCardH).roundToInt(),
                         )
                     }
+                    .widthIn(min = 104.dp, max = 136.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        when {
-                            nightVision -> SkyPalette.NightVisionSurface
-                            isLowLight -> SkyPalette.NightGlassSurface
-                            else -> SkyPalette.GlassSurface
-                        },
-                    )
+                    .background(cardBg)
                     .border(
                         width = if (isFocused) 1.5.dp else 1.dp,
                         color = accent.copy(alpha = if (isFocused) 0.95f else 0.45f),
@@ -917,7 +1034,100 @@ private fun FloatingSkyTagsLayer(
                     text = compactMetric,
                     style = TelemetryMonoStyle.copy(fontSize = 9.sp, color = SkyPalette.TextSecondary),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ClusterPickerSheet(
+    targets: List<ProjectedSkyTarget>,
+    unitSystem: UnitSystem,
+    isLowLight: Boolean,
+    nightVision: Boolean,
+    onSelectTarget: (ProjectedSkyTarget) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val containerColor = if (nightVision) SkyPalette.NightVisionSurface else SkyPalette.GlassSurfaceHigh
+    val accentColor = if (nightVision) SkyPalette.NightVisionRed else SkyPalette.CyanAccent
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = containerColor,
+        contentColor = SkyPalette.TextPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "CLUSTERED SKY TRAFFIC (${targets.size})",
+                style = TelemetryMonoStyle.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor,
+                ),
+            )
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(targets, key = { it.skyObject.id }) { target ->
+                    val obj = target.skyObject
+                    val catAccent = SkyPalette.colorFor(obj.category, isLowLight, nightVision)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0C1829))
+                            .border(1.dp, catAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .clickable { onSelectTarget(target) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = obj.displayName,
+                                style = TelemetryMonoStyle.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SkyPalette.TextPrimary,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = obj.subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 11.sp,
+                                color = SkyPalette.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = compactTagMetric(target, unitSystem),
+                                style = TelemetryMonoStyle.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = catAccent,
+                                ),
+                            )
+                            Text(
+                                text = "EL ${target.horizontal.elevationDeg.roundToInt()}° · ${target.horizontal.azimuthDeg.roundToInt()}°",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.sp, color = SkyPalette.TextMuted),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

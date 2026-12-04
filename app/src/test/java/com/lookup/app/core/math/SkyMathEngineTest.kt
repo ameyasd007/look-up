@@ -1,9 +1,11 @@
 package com.lookup.app.core.math
 
 import com.lookup.app.core.model.AircraftKind
+import com.lookup.app.core.model.ArRangePreset
 import com.lookup.app.core.model.DeviceOrientation
 import com.lookup.app.core.model.GeoPoint
 import com.lookup.app.core.model.HorizontalCoordinate
+import com.lookup.app.core.model.LabelLod
 import com.lookup.app.core.model.ProjectedSkyTarget
 import com.lookup.app.core.model.SkyCategory
 import com.lookup.app.core.model.SkyObject
@@ -191,5 +193,78 @@ class SkyMathEngineTest {
         assertNotNull(frame)
         assertEquals(20_000L, frame!!.timestampMs)
         assertEquals(3, frame.objects.size)
+    }
+
+    @Test
+    fun `dense airport horizon caps full cards prevents overlaps and clusters overflow`() {
+        val nowMs = 1_795_200_000_000L
+        val flights = (1..14).map { idx ->
+            val ac = SkyObject.Aircraft(
+                id = "ac_$idx",
+                icao24 = "hex$idx",
+                callsign = "FLT$idx",
+                registration = null,
+                aircraftTypeCode = "A320",
+                aircraftModel = "Airbus A320",
+                operatorName = "TestAir",
+                originIata = null,
+                destinationIata = null,
+                aircraftKind = AircraftKind.JET,
+                position = GeoPoint(37.62, -122.38, 1_500.0 + idx * 100.0),
+                groundSpeedMps = 120.0,
+                headingDeg = 280.0,
+                verticalRateMps = 0.0,
+                timestampMs = nowMs,
+            )
+            // All 14 flights packed near the airport horizon around (540, 1050)
+            ProjectedSkyTarget(
+                skyObject = ac,
+                horizontal = HorizontalCoordinate(
+                    azimuthDeg = 175.0 + idx * 0.4,
+                    elevationDeg = 2.0 + (idx % 3) * 0.5,
+                    slantRangeMeters = idx * 3_000.0,
+                ),
+                screenX = 500f + (idx % 5) * 14f,
+                screenY = 1040f + (idx / 5) * 12f,
+                isOnScreen = true,
+                angularDistanceFromCenterDeg = if (idx == 14) 2.0 else 18.0 + idx,
+            )
+        }
+
+        val layout = CameraProjection.layoutHudLabels(
+            targets = flights,
+            lockedTargetId = "ac_14",
+            trackedTargetId = null,
+            density = 3f,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 2200f,
+            maxFullCards = 6,
+        )
+
+        val fullCards = layout.targets.filter { it.labelLod == LabelLod.FULL_CARD }
+        assertTrue("Full cards should be capped at <= 6, was ${fullCards.size}", fullCards.size <= 6)
+        assertTrue(
+            "Crosshair-locked target must remain FULL_CARD even if distant",
+            fullCards.any { it.skyObject.id == "ac_14" },
+        )
+
+        // Verify no two full cards overlap
+        val cardW = 136f * 3f
+        val cardH = 44f * 3f
+        for (i in fullCards.indices) {
+            for (j in (i + 1) until fullCards.size) {
+                val dx = abs(fullCards[i].declutteredX - fullCards[j].declutteredX)
+                val dy = abs(fullCards[i].declutteredY - fullCards[j].declutteredY)
+                assertTrue(
+                    "Full cards ${fullCards[i].skyObject.id} and ${fullCards[j].skyObject.id} overlap (dx=$dx, dy=$dy)",
+                    dx >= cardW || dy >= cardH,
+                )
+            }
+        }
+
+        // Remaining tightly packed flights should form at least 1 cluster pill
+        assertTrue("Expected clustered flights pill for dense airport stack", layout.clusters.isNotEmpty())
+        assertTrue(layout.clusters.first().targets.size >= 3)
+        assertEquals(ArRangePreset.LOCAL, ArRangePreset.NEAR.next())
     }
 }

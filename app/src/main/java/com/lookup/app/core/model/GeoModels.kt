@@ -57,6 +57,34 @@ enum class SkyViewMode {
     RADAR_MAP,
 }
 
+/**
+ * Maximum aircraft display range in AR and Virtual Dome modes (Radar always shows full feed).
+ */
+enum class ArRangePreset(val label: String, val shortLabel: String, val maxRangeNm: Int?) {
+    NEAR("10 nm (Airport Close-In)", "10 nm", 10),
+    LOCAL("20 nm (Visual Range)", "20 nm", 20),
+    REGIONAL("40 nm (Regional)", "40 nm", 40),
+    ALL("All (75 nm)", "ALL", null),
+    ;
+
+    val maxRangeMeters: Double?
+        get() = maxRangeNm?.let { it * 1852.0 }
+
+    fun next(): ArRangePreset {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+/**
+ * Level-of-detail for on-screen HUD labels to prevent airport/horizon clutter.
+ */
+enum class LabelLod {
+    FULL_CARD,
+    DOT_ONLY,
+    CLUSTERED,
+}
+
 data class TrajectoryPoint(
     val azimuthDeg: Double,
     val elevationDeg: Double,
@@ -76,6 +104,18 @@ data class ProjectedSkyTarget(
     val isOnScreen: Boolean,
     val angularDistanceFromCenterDeg: Double,
     val trail: List<TrajectoryPoint> = emptyList(),
+    val labelLod: LabelLod = LabelLod.FULL_CARD,
+)
+
+/**
+ * A tight screen-space cluster of 3+ dot-only targets (e.g. airport approach stack)
+ * collapsed into a single tappable "+N" pill.
+ */
+data class SkyCluster(
+    val id: String,
+    val centerX: Float,
+    val centerY: Float,
+    val targets: List<ProjectedSkyTarget>,
 )
 
 /**

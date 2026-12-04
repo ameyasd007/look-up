@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lookup.app.core.model.ArRangePreset
 import com.lookup.app.core.model.UnitSystem
 import com.lookup.app.core.sensors.UserSettings
 import com.lookup.app.core.ui.theme.SkyPalette
@@ -39,6 +40,8 @@ import com.lookup.app.core.ui.theme.TelemetryMonoStyle
 fun SettingsSheet(
     settings: UserSettings,
     onUnitSelected: (UnitSystem) -> Unit,
+    onArRangeSelected: (ArRangePreset) -> Unit,
+    onHideGroundAircraftToggled: (Boolean) -> Unit,
     onSimulatorToggled: (Boolean) -> Unit,
     onDroneScanToggled: (Boolean) -> Unit,
     onTrailsToggled: (Boolean) -> Unit,
@@ -105,6 +108,49 @@ fun SettingsSheet(
                     }
                 }
             }
+
+            // AR & Dome Airport Declutter Controls
+            Text(
+                text = "AR / DOME FLIGHT RANGE",
+                style = TelemetryMonoStyle.copy(fontSize = 11.sp, color = SkyPalette.CyanAccent),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (preset in ArRangePreset.entries) {
+                    val selected = preset == settings.arRangePreset
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) SkyPalette.CyanAccent.copy(alpha = 0.2f) else Color(0xFF0C1829))
+                            .border(
+                                1.dp,
+                                if (selected) SkyPalette.CyanAccent else SkyPalette.GlassBorder,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { onArRangeSelected(preset) }
+                            .padding(vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = preset.shortLabel,
+                            style = TelemetryMonoStyle.copy(
+                                fontSize = 11.sp,
+                                color = if (selected) SkyPalette.CyanAccent else SkyPalette.TextSecondary,
+                            ),
+                        )
+                    }
+                }
+            }
+            SettingToggleRow(
+                title = "Hide Ground & Taxiing Aircraft",
+                subtitle = "Filters parked and runway traffic near airports to keep the horizon clean",
+                checked = settings.hideGroundAircraft,
+                onCheckedChange = onHideGroundAircraftToggled,
+            )
 
             // Feature toggles
             SettingToggleRow(
